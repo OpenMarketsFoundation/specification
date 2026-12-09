@@ -37,6 +37,7 @@ Implementations MUST support the following core features:
 These features MAY be implemented based on specific marketplace needs:
 
 - Extended product metadata
+- [Product inventory](#product-inventory) (kinds `30410` and `4410`)
 - Shipping options (Kind: 30406)
 - Product collections (Kind: 30405) 
 - Drafts following [NIP-37](37.md)
@@ -133,7 +134,6 @@ Products are the core element in a marketplace. Each product listing MUST contai
     - format: "digital" or "physical"
     - Default/if not present: type: "simple", format: "digital"
   - `visibility`: Display status ("hidden", "on-sale", "pre-order"). Default/if not present: "on-sale"
-  - `stock`: Available quantity as integer
   - `summary`: Short product description
   - `spec`: Product specifications `[<key>, <value>]`, can appear multiple times
 
@@ -155,6 +155,7 @@ Products are the core element in a marketplace. Each product listing MUST contai
   - `t`: Product categories/tags, MAY appear multiple times
   - `a`: Product reference "30402:<pubkey>:<d-tag>", MUST appear only once to reference parent products in a variable/variation configuration
   - `a`: Collection reference "30405:<pubkey>:<d-tag>", MAY appear multiple times
+  - `a`: [Inventory](#product-inventory) source `["a", "30410:<merchant-pubkey>:<d-tag>", "<relay URL>"]`, optional, once per designated checkout relay.
   - `shipping_option`: Shipping options, MAY appear multiple times
     - Format: "30406:<pubkey>:<d-tag>" for direct options
     - Format: "30405:<pubkey>:<d-tag>" for collection shipping
@@ -174,7 +175,6 @@ Products are the core element in a marketplace. Each product listing MUST contai
     // Product details
     ["type", "<simple|variable|variation>", "<digital|physical>"],  // Defaults: simple, digital
     ["visibility", "<hidden|on-sale|pre-order>"],  // Default: on-sale
-    ["stock", "<integer>"],  // Available quantity
     ["summary", "<short description>"],
     
     // Media and specs
@@ -221,6 +221,95 @@ Products are the core element in a marketplace. Each product listing MUST contai
 4. Location Support:
    - Optional location data aids in local marketplace features, they can point to a collection event to inherit it's value
    - Geohash enables precise location-based searches, they can point to a collection event to inherit it's value
+
+### Product Inventory
+
+`draft` `optional`
+
+Kind `30410` holds current stock for one sellable kind `30402` listing. Kind `4410` reports a completed sale line. Both use [NIP-01](https://github.com/nostr-protocol/nips/blob/master/01.md) signatures and empty `.content`. Quantities are whole units encoded as unsigned decimal strings without leading zeros except `"0"`.
+
+#### Inventory master (kind 30410)
+
+For `30402:<merchant>:<d>`, the merchant signs a complete snapshot at `30410:<merchant>:<d>`. Each sellable variation has its own master. A variable parent has no independent stock. Its display total can be derived when all variation counts are known.
+
+| Tag | Meaning |
+|---|---|
+| `["d", "<listing d>"]` | Required once. The listing's exact identifier. |
+| `["stock", "<on hand>"]` | Required once. Total unsold units of this product or variation. |
+| `["reporter", "<pubkey>"]` | Optional, repeatable. Authorizes this Nostr pubkey (64 lowercase hex digits) to report completed sales of this product. The merchant is always authorized. |
+| `["buffer", "<units>"]` | Optional once. Minimum units to leave on hand after a pay-now purchase. Defaults to zero. |
+
+A stock count of zero means sold out. If a client cannot obtain a valid current inventory record, availability is unknown.
+
+The merchant may authorize any key it trusts to report completed sales of this product. Examples might include a market client, an event organizer, or an escrow service that witnesses checkout. Check the signer's public key against the merchant's current inventory record regardless of which relay delivered the report.
+
+A listing address MUST retain the same sellable unit. Photo or price edits preserve stock. A six-pack replacing a single mug requires a new listing address and master. If a client detects that substitution at the old address, its stock is unknown. The existing [order item](#1-order-creation) binds the listing address and quantity, without pinning a listing revision.
+
+#### Stock decrement (kind 4410)
+
+The reporter signs one regular event per completed sale line with each of these tags exactly once.
+
+- `["a", "30410:<merchant>:<d>"]` identifies the inventory to debit.
+- `["p", "<merchant>"]` matches the merchant in `a`, so one inbox subscription can cover the shop.
+- `["sale", "<line-id>", "<units>"]` reports the number of units sold. Units MUST be positive. Generate the line ID from 16 random bytes encoded as 32 lowercase hex digits. Preserve it across retries and handoffs.
+
+Deliver the report to the merchant's [NIP-65](https://github.com/nostr-protocol/nips/blob/master/65.md) read relays or directly to its inventory service. For a local sale the merchant can apply the same accounting and publish only the master.
+
+1. Verify the signature and target inventory address. Accept a report only from the merchant or a reporter authorized on the current master. An unauthorized report has no effect on stock and MUST NOT mark its line ID as processed.
+2. Apply each `(inventory address, line-id)` once. Subtract the units sold from stock. Debit at most what remains on hand and record any shortfall as an oversale. A retry with the same quantity has no effect, even with a new event ID. Conflicting uses of a line ID require reconciliation without a second debit.
+3. Serialize sales, restocks and changes to reporting grants against one merchant state per product. The applied line ID and new balances MUST persist or recover together. After interruption, republish the latest committed state. The merchant may batch sales into one snapshot. Give distinct snapshots strictly increasing `created_at` seconds, coalescing changes within a second as needed.
+
+#### Reading stock at checkout
+
+The listing may designate checkout relays with inventory `a` tags matching its own inventory address, each with a `wss://` or `ws://` URL. Publish the same signed master to the designated relays, or alongside the listing when none are designated. On a shared relay, fetch both records with `{"kinds":[30402,30410],"authors":["<merchant>"],"#d":["<d>"]}`. A shopper needs only the listing and current master.
+
+Immediately before payment, query the designated inventory relays. If none are listed, use the listing's relay or the merchant's usual write relays. Across verified replies and the cached master, select the greatest `created_at`, breaking ties by lowest event ID. At least one queried source must return that snapshot on this check. A missing or malformed snapshot, or failure to confirm the newest known one, means **unknown**. An explicit zero means **sold out**.
+
+For known stock, the inventory check permits pay-now when `on hand − requested ≥ buffer`. Sum requested units per inventory address. If the check fails, the client can offer the existing **Send order** flow for merchant confirmation. Two buyers can still see the same last unit.
+
+#### Example
+
+A merchant has 50 blue mugs. Before going offline, the merchant signs this inventory master authorizing two reporters, A and B, in that order.
+
+```json
+{
+  "kind": 30410,
+  "pubkey": "4104ff5397abab147b4111fd38d567d368f50b29ff0de717342c1b0aae9ecf54",
+  "created_at": 1796803200,
+  "content": "",
+  "tags": [
+    ["d", "blue-mug"],
+    ["stock", "50"],
+    ["reporter", "38337237db77f8a9fc619db6bf7763cab80b3bf0a18f2986620f9a33de39fea4"],
+    ["reporter", "508241a2c67a5a93746d903251df13e772b378bafeda2051380d1be39ca3d955"],
+    ["buffer", "2"]
+  ],
+  "id": "31f4e7e780572d95ba840bf1aeb3fc4fa92131aa264d579f5e288c7ea7e99c9d",
+  "sig": "2b9980214e4fc7d2afed46c83d08b4e6e4879aed1a259ff4ebf0a495b00fec165c11f22151f12c708c1ebde92efc8e8a59267739c163b97ccbd1f67ca36b4730"
+}
+```
+
+While the merchant is offline, A signs this report for one mug sold.
+
+```json
+{
+  "kind": 4410,
+  "pubkey": "38337237db77f8a9fc619db6bf7763cab80b3bf0a18f2986620f9a33de39fea4",
+  "created_at": 1796803201,
+  "content": "",
+  "tags": [
+    ["a", "30410:4104ff5397abab147b4111fd38d567d368f50b29ff0de717342c1b0aae9ecf54:blue-mug"],
+    ["p", "4104ff5397abab147b4111fd38d567d368f50b29ff0de717342c1b0aae9ecf54"],
+    ["sale", "56281c2db78176029bd8bca7967399ce", "1"]
+  ],
+  "id": "6a1fcc207fafa8937e92e61ecd448f3815ec07a6a0d79901c84eb5a6d252aee0",
+  "sig": "42de92366be850d5f82a1faec408b3128689cfc72a9020ff0a201a24c8b9d4727f7e95657b950a250ec88199b33c9d33dbfa17cb9ba1c6e4f4e61a458f38523d"
+}
+```
+
+B signs a report for one mug sold with a different line ID. An unlisted key C reports four mugs sold. A retries its original sale using the same line ID. Until the merchant publishes another master, shoppers still see 50.
+
+When the merchant reconnects, it counts the sales from A and B once each. C's report and A's retry have no effect. The merchant signs the next master with `["stock", "48"]`. A fresh shopper reads **48 blue mugs** directly from that master.
 
 ### Product Collection (Kind: 30405)
 A specialized event type using [NIP-51](51.md) like list format to organize related products into groups. Collections allow merchants or any user to create meaningful product groupings and share common attributes that products can also reference, establishing one-to-many relationships.
