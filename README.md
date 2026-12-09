@@ -37,6 +37,7 @@ Implementations MUST support the following core features:
 These features MAY be implemented based on specific marketplace needs:
 
 - Extended product metadata
+- [Product inventory](#product-inventory) (kinds `30410` and `4410`)
 - Shipping options (Kind: 30406)
 - Product collections (Kind: 30405) 
 - Drafts following [NIP-37](37.md)
@@ -133,7 +134,6 @@ Products are the core element in a marketplace. Each product listing MUST contai
     - format: "digital" or "physical"
     - Default/if not present: type: "simple", format: "digital"
   - `visibility`: Display status ("hidden", "on-sale", "pre-order"). Default/if not present: "on-sale"
-  - `stock`: Available quantity as integer
   - `summary`: Short product description
   - `spec`: Product specifications `[<key>, <value>]`, can appear multiple times
 
@@ -155,6 +155,7 @@ Products are the core element in a marketplace. Each product listing MUST contai
   - `t`: Product categories/tags, MAY appear multiple times
   - `a`: Product reference "30402:<pubkey>:<d-tag>", MUST appear only once to reference parent products in a variable/variation configuration
   - `a`: Collection reference "30405:<pubkey>:<d-tag>", MAY appear multiple times
+  - `a`: [Inventory](#product-inventory) source `["a", "30410:<merchant-pubkey>:<d-tag>", "<relay URL>"]`, optional, once per designated checkout relay.
   - `shipping_option`: Shipping options, MAY appear multiple times
     - Format: "30406:<pubkey>:<d-tag>" for direct options
     - Format: "30405:<pubkey>:<d-tag>" for collection shipping
@@ -174,7 +175,6 @@ Products are the core element in a marketplace. Each product listing MUST contai
     // Product details
     ["type", "<simple|variable|variation>", "<digital|physical>"],  // Defaults: simple, digital
     ["visibility", "<hidden|on-sale|pre-order>"],  // Default: on-sale
-    ["stock", "<integer>"],  // Available quantity
     ["summary", "<short description>"],
     
     // Media and specs
@@ -221,6 +221,94 @@ Products are the core element in a marketplace. Each product listing MUST contai
 4. Location Support:
    - Optional location data aids in local marketplace features, they can point to a collection event to inherit it's value
    - Geohash enables precise location-based searches, they can point to a collection event to inherit it's value
+
+### Product Inventory
+
+`draft` `optional`
+
+Kind `30410` holds current stock for one sellable kind `30402` listing. Kind `4410` reports a completed sale line. Both use [NIP-01](https://github.com/nostr-protocol/nips/blob/master/01.md) signatures and empty `.content`. Quantities are whole units encoded as unsigned decimal strings without leading zeros except `"0"`.
+
+#### Inventory master (kind 30410)
+
+For `30402:<merchant>:<d>`, the merchant signs a complete snapshot at `30410:<merchant>:<d>`. Each sellable variation has its own master. A variable parent has no independent stock. Its display total can be derived when all variation counts are known.
+
+| Tag | Meaning |
+|---|---|
+| `["d", "<listing d>"]` | Required once. The listing's exact identifier. |
+| `["stock", "<on hand>"]` | Required once. Total unsold units, including allocations. |
+| `["allocation", "<id>", "<remaining>"]` | Optional, once per allocation ID. The remaining units set aside for this channel. IDs are nonempty, case-sensitive strings other than `*`, local to this master. |
+| `["reporter", "<pubkey>", "<scope>"]` | Optional, repeatable. Grants a Nostr pubkey (64 lowercase hex digits) authority over one allocation ID, ordinary stock (`""`), or all stock on this master (`"*"`). Grants combine. The merchant is always authorized. |
+| `["buffer", "<units>"]` | Optional once. Minimum units to leave in the selected pool after a pay-now purchase. Defaults to zero. |
+
+**Ordinary availability = on hand − sum of remaining allocations.** The sum MUST NOT exceed stock. With no allocations, all stock is ordinary. Opening or closing an allocation leaves the total unchanged. Once outstanding sales are accounted for, remove the row to release its remainder. An absent allocation is closed. Retired IDs MUST NOT be reused.
+
+For shop-wide reporting, include the same `*` grant on each applicable master, including new ones. The key may belong to a person, register or relay service. Check the signer's grant regardless of which relay delivers the report.
+
+A listing address MUST retain the same sellable unit. Photo or price edits preserve stock. A six-pack replacing a single mug requires a new listing address and master. If a client detects that substitution at the old address, its stock is unknown. The existing [order item](#1-order-creation) binds the listing address and quantity, without pinning a listing revision.
+
+#### Stock decrement (kind 4410)
+
+The reporter signs one regular event per sale line with each of these tags exactly once.
+
+- `["a", "30410:<merchant>:<d>"]` identifies the inventory to debit.
+- `["p", "<merchant>"]` matches the merchant in `a`, so one inbox subscription can cover the shop.
+- `["sale", "<line-id>", "<units>"]` debits ordinary stock. Append the allocation ID as the fourth element to debit that allocation. Units MUST be positive. Generate the line ID from 16 random bytes encoded as 32 lowercase hex digits. Preserve it across retries and handoffs.
+
+Deliver the report to the merchant's [NIP-65](https://github.com/nostr-protocol/nips/blob/master/65.md) read relays or directly to its inventory service. For a local sale the merchant can apply the same accounting and publish only the master.
+
+1. Verify the signature, target, open pool and current reporting grant before applying a new line. Route late reports for closed pools or revoked keys to the merchant for reconciliation.
+2. Apply each `(inventory address, line-id)` once. Subtract the units from on hand and, for a named allocation, from its remainder. Debit at most what remains in the selected pool and record any shortfall as an oversale. A retry with the same pool and quantity has no effect, even with a new event ID. Conflicting uses of a line ID require reconciliation without a second debit.
+3. Serialize sales, restocks and edits to allocations or grants against one merchant state per product. The applied line ID and new balances MUST persist or recover together. After interruption, republish the latest committed state. The merchant may batch sales into one snapshot. Give distinct snapshots strictly increasing `created_at` seconds, coalescing changes within a second as needed.
+
+#### Reading stock at checkout
+
+The listing may designate checkout relays with inventory `a` tags matching its own inventory address, each with a `wss://` or `ws://` URL. Publish the same signed master to the designated relays, or alongside the listing when none are designated. On a shared relay, fetch both records with `{"kinds":[30402,30410],"authors":["<merchant>"],"#d":["<d>"]}`. A shopper needs only the listing and current master.
+
+Immediately before payment, query the designated inventory relays. If none are listed, use the listing's relay or the merchant's usual write relays. Across verified replies and the cached master, select the greatest `created_at`, breaking ties by lowest event ID. At least one queried source must return that snapshot on this check. A missing or malformed snapshot, or failure to confirm the newest known one, means **unknown**. An explicit zero means **sold out**.
+
+For an open pool with known stock, the inventory check permits pay-now when `available − requested ≥ buffer`. Sum requested units per inventory address and pool. If the check fails, the client can offer the existing **Send order** flow for merchant confirmation. Two buyers can still see the same last unit.
+
+#### Example
+
+Blue and red are variations of the same mug. The merchant has 50 blue mugs and sets aside 12 for a second register. Its signed master leaves 38 available online.
+
+```json
+{
+  "kind": 30410,
+  "pubkey": "065ad89117cd8c4e16bc8bfb28db9548796f4c05d3d0cd4d1814ed6ed7950975",
+  "created_at": 1796803200,
+  "content": "",
+  "tags": [
+    ["d", "blue-mug"],
+    ["stock", "50"],
+    ["allocation", "counter-2", "12"],
+    ["reporter", "aade3d5baf4f4ac05d7749e570ac06a8c53730bf26186f33592cd87397f967e1", "counter-2"],
+    ["buffer", "2"]
+  ],
+  "id": "63e64d0943daf071df865f2a10124cd0a0358b080083a4ac5099b43d18e771c1",
+  "sig": "4511d21d4ad51c237be98d060239ec73f9891efb093427be02c10155942e30017f1c030ae53050b38ce177856ada06a940f65fc193bd429fd507baa16af63afc"
+}
+```
+
+The register signs a sale of one mug from its allocation.
+
+```json
+{
+  "kind": 4410,
+  "pubkey": "aade3d5baf4f4ac05d7749e570ac06a8c53730bf26186f33592cd87397f967e1",
+  "created_at": 1796803201,
+  "content": "",
+  "tags": [
+    ["a", "30410:065ad89117cd8c4e16bc8bfb28db9548796f4c05d3d0cd4d1814ed6ed7950975:blue-mug"],
+    ["p", "065ad89117cd8c4e16bc8bfb28db9548796f4c05d3d0cd4d1814ed6ed7950975"],
+    ["sale", "a28c5a53a2150f06f8c905b33e064aff", "1", "counter-2"]
+  ],
+  "id": "27188c0fb7e80fe4dab544812d0813428564e554cf26b3cf99702fde5aef7ae7",
+  "sig": "7449b7c8624ef33bdb768d53d380c349df13208255e3e4f98fda02aeb6dd6289054061f37e7f7996e0f95a86e950edf7d6f619776047c5f4b1578ad00e6e2690"
+}
+```
+
+The webshop signs a concurrent `4410` with the merchant key, the same `a` and `p` tags, and `["sale", "4c161f3e1d02c11ce68c1256bcdb4e17", "1"]`. The register retries. In either arrival order the merchant counts two lines and signs the next master with `["stock", "48"]` and `["allocation", "counter-2", "11"]`. A fresh shopper reads **37 available online** from that master. A red-mug variation has a different address and receives neither debit.
 
 ### Product Collection (Kind: 30405)
 A specialized event type using [NIP-51](51.md) like list format to organize related products into groups. Collections allow merchants or any user to create meaningful product groupings and share common attributes that products can also reference, establishing one-to-many relationships.
