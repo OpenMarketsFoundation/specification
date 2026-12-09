@@ -235,30 +235,29 @@ For `30402:<merchant>:<d>`, the merchant signs a complete snapshot at `30410:<me
 | Tag | Meaning |
 |---|---|
 | `["d", "<listing d>"]` | Required once. The listing's exact identifier. |
-| `["stock", "<on hand>"]` | Required once. Total unsold units, including allocations. |
-| `["allocation", "<id>", "<remaining>"]` | Optional, once per allocation ID. The remaining units set aside for this channel. IDs are nonempty, case-sensitive strings other than `*`, local to this master. |
-| `["reporter", "<pubkey>", "<scope>"]` | Optional, repeatable. Grants a Nostr pubkey (64 lowercase hex digits) authority over one allocation ID, ordinary stock (`""`), or all stock on this master (`"*"`). Grants combine. The merchant is always authorized. |
-| `["buffer", "<units>"]` | Optional once. Minimum units to leave in the selected pool after a pay-now purchase. Defaults to zero. |
+| `["stock", "<on hand>"]` | Required once. Total unsold units of this product or variation. |
+| `["reporter", "<pubkey>"]` | Optional, repeatable. Authorizes this Nostr pubkey (64 lowercase hex digits) to report completed sales of this product. The merchant is always authorized. |
+| `["buffer", "<units>"]` | Optional once. Minimum units to leave on hand after a pay-now purchase. Defaults to zero. |
 
-**Ordinary availability = on hand − sum of remaining allocations.** The sum MUST NOT exceed stock. With no allocations, all stock is ordinary. Opening or closing an allocation leaves the total unchanged. Once outstanding sales are accounted for, remove the row to release its remainder. An absent allocation is closed. Retired IDs MUST NOT be reused.
+A stock count of zero means sold out. If a client cannot obtain a valid current inventory record, availability is unknown.
 
-For shop-wide reporting, include the same `*` grant on each applicable master, including new ones. The key may belong to a person, register or relay service. Check the signer's grant regardless of which relay delivers the report.
+The merchant may authorize any key it trusts to report completed sales of this product. Examples might include a market client, an event organizer, or an escrow service that witnesses checkout. Check the signer's public key against the merchant's current inventory record regardless of which relay delivered the report.
 
 A listing address MUST retain the same sellable unit. Photo or price edits preserve stock. A six-pack replacing a single mug requires a new listing address and master. If a client detects that substitution at the old address, its stock is unknown. The existing [order item](#1-order-creation) binds the listing address and quantity, without pinning a listing revision.
 
 #### Stock decrement (kind 4410)
 
-The reporter signs one regular event per sale line with each of these tags exactly once.
+The reporter signs one regular event per completed sale line with each of these tags exactly once.
 
 - `["a", "30410:<merchant>:<d>"]` identifies the inventory to debit.
 - `["p", "<merchant>"]` matches the merchant in `a`, so one inbox subscription can cover the shop.
-- `["sale", "<line-id>", "<units>"]` debits ordinary stock. Append the allocation ID as the fourth element to debit that allocation. Units MUST be positive. Generate the line ID from 16 random bytes encoded as 32 lowercase hex digits. Preserve it across retries and handoffs.
+- `["sale", "<line-id>", "<units>"]` reports the number of units sold. Units MUST be positive. Generate the line ID from 16 random bytes encoded as 32 lowercase hex digits. Preserve it across retries and handoffs.
 
 Deliver the report to the merchant's [NIP-65](https://github.com/nostr-protocol/nips/blob/master/65.md) read relays or directly to its inventory service. For a local sale the merchant can apply the same accounting and publish only the master.
 
-1. Verify the signature, target, open pool and current reporting grant before applying a new line. Route late reports for closed pools or revoked keys to the merchant for reconciliation.
-2. Apply each `(inventory address, line-id)` once. Subtract the units from on hand and, for a named allocation, from its remainder. Debit at most what remains in the selected pool and record any shortfall as an oversale. A retry with the same pool and quantity has no effect, even with a new event ID. Conflicting uses of a line ID require reconciliation without a second debit.
-3. Serialize sales, restocks and edits to allocations or grants against one merchant state per product. The applied line ID and new balances MUST persist or recover together. After interruption, republish the latest committed state. The merchant may batch sales into one snapshot. Give distinct snapshots strictly increasing `created_at` seconds, coalescing changes within a second as needed.
+1. Verify the signature and target inventory address. Accept a report only from the merchant or a reporter authorized on the current master. An unauthorized report has no effect on stock and MUST NOT mark its line ID as processed.
+2. Apply each `(inventory address, line-id)` once. Subtract the units sold from stock. Debit at most what remains on hand and record any shortfall as an oversale. A retry with the same quantity has no effect, even with a new event ID. Conflicting uses of a line ID require reconciliation without a second debit.
+3. Serialize sales, restocks and changes to reporting grants against one merchant state per product. The applied line ID and new balances MUST persist or recover together. After interruption, republish the latest committed state. The merchant may batch sales into one snapshot. Give distinct snapshots strictly increasing `created_at` seconds, coalescing changes within a second as needed.
 
 #### Reading stock at checkout
 
@@ -266,49 +265,51 @@ The listing may designate checkout relays with inventory `a` tags matching its o
 
 Immediately before payment, query the designated inventory relays. If none are listed, use the listing's relay or the merchant's usual write relays. Across verified replies and the cached master, select the greatest `created_at`, breaking ties by lowest event ID. At least one queried source must return that snapshot on this check. A missing or malformed snapshot, or failure to confirm the newest known one, means **unknown**. An explicit zero means **sold out**.
 
-For an open pool with known stock, the inventory check permits pay-now when `available − requested ≥ buffer`. Sum requested units per inventory address and pool. If the check fails, the client can offer the existing **Send order** flow for merchant confirmation. Two buyers can still see the same last unit.
+For known stock, the inventory check permits pay-now when `on hand − requested ≥ buffer`. Sum requested units per inventory address. If the check fails, the client can offer the existing **Send order** flow for merchant confirmation. Two buyers can still see the same last unit.
 
 #### Example
 
-Blue and red are variations of the same mug. The merchant has 50 blue mugs and sets aside 12 for a second register. Its signed master leaves 38 available online.
+A merchant has 50 blue mugs. Before going offline, the merchant signs this inventory master authorizing two reporters, A and B, in that order.
 
 ```json
 {
   "kind": 30410,
-  "pubkey": "065ad89117cd8c4e16bc8bfb28db9548796f4c05d3d0cd4d1814ed6ed7950975",
+  "pubkey": "4104ff5397abab147b4111fd38d567d368f50b29ff0de717342c1b0aae9ecf54",
   "created_at": 1796803200,
   "content": "",
   "tags": [
     ["d", "blue-mug"],
     ["stock", "50"],
-    ["allocation", "counter-2", "12"],
-    ["reporter", "aade3d5baf4f4ac05d7749e570ac06a8c53730bf26186f33592cd87397f967e1", "counter-2"],
+    ["reporter", "38337237db77f8a9fc619db6bf7763cab80b3bf0a18f2986620f9a33de39fea4"],
+    ["reporter", "508241a2c67a5a93746d903251df13e772b378bafeda2051380d1be39ca3d955"],
     ["buffer", "2"]
   ],
-  "id": "63e64d0943daf071df865f2a10124cd0a0358b080083a4ac5099b43d18e771c1",
-  "sig": "4511d21d4ad51c237be98d060239ec73f9891efb093427be02c10155942e30017f1c030ae53050b38ce177856ada06a940f65fc193bd429fd507baa16af63afc"
+  "id": "31f4e7e780572d95ba840bf1aeb3fc4fa92131aa264d579f5e288c7ea7e99c9d",
+  "sig": "2b9980214e4fc7d2afed46c83d08b4e6e4879aed1a259ff4ebf0a495b00fec165c11f22151f12c708c1ebde92efc8e8a59267739c163b97ccbd1f67ca36b4730"
 }
 ```
 
-The register signs a sale of one mug from its allocation.
+While the merchant is offline, A signs this report for one mug sold.
 
 ```json
 {
   "kind": 4410,
-  "pubkey": "aade3d5baf4f4ac05d7749e570ac06a8c53730bf26186f33592cd87397f967e1",
+  "pubkey": "38337237db77f8a9fc619db6bf7763cab80b3bf0a18f2986620f9a33de39fea4",
   "created_at": 1796803201,
   "content": "",
   "tags": [
-    ["a", "30410:065ad89117cd8c4e16bc8bfb28db9548796f4c05d3d0cd4d1814ed6ed7950975:blue-mug"],
-    ["p", "065ad89117cd8c4e16bc8bfb28db9548796f4c05d3d0cd4d1814ed6ed7950975"],
-    ["sale", "a28c5a53a2150f06f8c905b33e064aff", "1", "counter-2"]
+    ["a", "30410:4104ff5397abab147b4111fd38d567d368f50b29ff0de717342c1b0aae9ecf54:blue-mug"],
+    ["p", "4104ff5397abab147b4111fd38d567d368f50b29ff0de717342c1b0aae9ecf54"],
+    ["sale", "56281c2db78176029bd8bca7967399ce", "1"]
   ],
-  "id": "27188c0fb7e80fe4dab544812d0813428564e554cf26b3cf99702fde5aef7ae7",
-  "sig": "7449b7c8624ef33bdb768d53d380c349df13208255e3e4f98fda02aeb6dd6289054061f37e7f7996e0f95a86e950edf7d6f619776047c5f4b1578ad00e6e2690"
+  "id": "6a1fcc207fafa8937e92e61ecd448f3815ec07a6a0d79901c84eb5a6d252aee0",
+  "sig": "42de92366be850d5f82a1faec408b3128689cfc72a9020ff0a201a24c8b9d4727f7e95657b950a250ec88199b33c9d33dbfa17cb9ba1c6e4f4e61a458f38523d"
 }
 ```
 
-The webshop signs a concurrent `4410` with the merchant key, the same `a` and `p` tags, and `["sale", "4c161f3e1d02c11ce68c1256bcdb4e17", "1"]`. The register retries. In either arrival order the merchant counts two lines and signs the next master with `["stock", "48"]` and `["allocation", "counter-2", "11"]`. A fresh shopper reads **37 available online** from that master. A red-mug variation has a different address and receives neither debit.
+B signs a report for one mug sold with a different line ID. An unlisted key C reports four mugs sold. A retries its original sale using the same line ID. Until the merchant publishes another master, shoppers still see 50.
+
+When the merchant reconnects, it counts the sales from A and B once each. C's report and A's retry have no effect. The merchant signs the next master with `["stock", "48"]`. A fresh shopper reads **48 blue mugs** directly from that master.
 
 ### Product Collection (Kind: 30405)
 A specialized event type using [NIP-51](51.md) like list format to organize related products into groups. Collections allow merchants or any user to create meaningful product groupings and share common attributes that products can also reference, establishing one-to-many relationships.
