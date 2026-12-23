@@ -285,6 +285,152 @@ A specialized event type using [NIP-51](51.md) like list format to organize rela
    - Optional location data helps with marketplace organization
    - Enables geographic grouping of related products
 
+### (Events) Define event markets and merchant booths
+
+`optional`
+
+An **event market** (proposed kind `30409`) is an organizer's record of an occasion where admitted merchants sell, in person, online, or both. A **merchant booth** (proposed kind `30410`) is one merchant's acceptance and offers for one occurrence of that market. At a craft fair, a shopper might collect a mug at a booth. During a livestream, a viewer might order the same mug for shipping.
+
+The schedule uses [NIP-52](https://github.com/nostr-protocol/nips/blob/master/52.md). The merchant's [product listing](#product-listing-kind-30402) is unchanged: its `price` and `stock` describe the ordinary shop offer, and the booth holds the event price and quantity.
+
+Addresses use the NIP-01 `kind:pubkey:d` form. Public keys, event IDs, and hashes are 64 lowercase hexadecimal characters. `market`, `occurrence`, and `schedule` say what an address means. Each is repeated as an `a` tag because relays index only single-letter tags.
+
+#### Schedule
+
+A one-off market references a kind `31922` all-day event or a kind `31923` timed event. A series references a kind `31924` calendar that lists each occurrence. The organizer MUST sign the market, the calendar, and every occurrence.
+
+A timed occurrence MUST have an `end`. An all-day occurrence has no time zone, so it ends at 12:00 UTC on the day after its last date, when that date has ended everywhere. An occurrence MUST have at most one `location` tag, which may be a stream URL. The organizer cancels an occurrence with `["status", "cancelled"]`.
+
+#### Market (kind `30409`)
+
+`content` is a plain-text description of the market.
+
+```text
+["d", "<market identifier>"]
+["title", "<market name>"]
+["status", "<open|closed>"]
+["schedule", "<schedule address>"]
+["a", "<schedule address>"]
+["merchant", "<merchant pubkey>"]
+["merchant", "<merchant pubkey>", "<merchant_present|organizer_handoff>", "<pickup label>"]
+["collection", "<direct|custodial>", "<optional|required>", "<rate_bps>", "<terms>"]
+```
+
+- `d`, `title`, `status`, `schedule`, and its `a` copy are required and appear once.
+- `merchant` appears once per admitted merchant. The longer form is required for event pickup and names the booth or collection point. The organizer may admit its own key.
+- `collection` is optional and appears at most once. Omitting it means `direct`, `optional`, and a rate of `0`: buyers pay merchants and the organizer deducts nothing. An explicit `direct` tag MUST use those same values.
+- With `custodial`, the organizer collects the buyer's total and forwards the balance to the merchant. `rate_bps` is a whole number from `0` to `10000` (`1000` is 10%). `terms` states the basis, rounding, and refund treatment.
+
+#### Booth (kind `30410`)
+
+The merchant publishes one booth per market and occurrence. `content` is an optional plain-text note, or `""`.
+
+```text
+["d", "<booth identifier>"]
+["market", "<market address>"]
+["a", "<market address>"]
+["occurrence", "<occurrence address>", "<occurrence event ID>"]
+["a", "<occurrence address>"]
+["terms_hash", "<hash>"]
+["status", "<accepted|declined>"]
+["handoff", "<merchant_present|organizer_handoff>", "<pickup label>"]
+["collection", "<direct|custodial>", "<optional|required>", "<rate_bps>", "<terms>"]
+["item", "<product address>", "<quantity>"]
+["item", "<product address>", "<quantity>", "<amount>", "<currency>"]
+["item", "<product address>", "<quantity>", "<amount>", "<currency>", "<frequency>"]
+```
+
+- `d` is the SHA-256 of the JSON array `["<market address>","<occurrence address>"]`, serialized as described under [Terms hash](#terms-hash).
+- `market`, `occurrence`, their `a` copies, `terms_hash`, and `status` are required and appear once.
+- The occurrence event ID records the revision the merchant saw. Clients MUST NOT reject a booth because that revision has been replaced or is unavailable.
+- `handoff` is required when the merchant offers event pickup and MUST match the merchant's roster entry.
+- `collection` accepts the organizer's collection terms and MUST match the market's tag in every position. If the policy is `optional`, a merchant who omits it is paid directly. If the policy is `required`, a booth without it cannot take orders.
+- A merchant withdraws by publishing `declined`.
+
+A merchant MAY also publish a NIP-52 RSVP (kind `31925`) for calendar apps. It has no effect on the booth.
+
+**Items.** The product MUST belong to the booth's author. A product appears at most once, and duplicate rows for a product make that product's offer unusable.
+
+- **Quantity** is a nonnegative integer. `"0"` means sold out. `""` means subject to merchant confirmation. It covers event orders across all fulfillment methods and is separate from the listing's `stock`.
+- **Price** is inherited from the listing's full `price` tag when `amount` and everything after it are omitted. When supplied, it replaces the full price, so omitting `frequency` means a one-time price. `amount` is a decimal and `currency` is an ISO 4217 code. `"0"` means free. A malformed or incomplete override makes the offer unusable. It does not fall back to the listing price.
+
+#### Terms hash
+
+`terms_hash` records the schedule, venue, and fee the merchant accepted, so clients can check consent without the older occurrence revision. It is the SHA-256 of this JSON array:
+
+```text
+[start, end, location, collection_mode, collection_policy, rate_bps]
+```
+
+- For kind `31923`, `start` and `end` are JSON integers. For kind `31922`, they are the date strings from the tags, and a missing `end` is `""`.
+- `location` is the tag value exactly as published, or `""` when absent.
+- The last three values come from the market's `collection` tag, or `"direct"`, `"optional"`, and `0` when it is absent. `rate_bps` is a JSON integer.
+- Serialize as UTF-8 with no whitespace, using the [NIP-01](https://github.com/nostr-protocol/nips/blob/master/01.md#events-and-signatures) escaping rules. Characters such as `&`, `<`, and `>` are not escaped.
+
+| Input | SHA-256 |
+|---|---|
+| `[1795651200,1795654800,"https://live.example/river","direct","optional",0]` | `6b6dc02f2ba80cde1db0e594b4845dc61d62144436b1d0daa0c2e842bc5d1b36` |
+| `[1795651200,1795654800,"https://live.example/watch?v=1&ep=12","custodial","optional",500]` | `5d988f6e5421010a9089ddafd8a848a632b369c8e14591efa56f0ae6bfcc41d3` |
+| `["2026-12-05","","Hall A & B","custodial","required",1000]` | `efef1e35b6352357df895feabd4e69c6fbcfcf41a11fe0d4eb864a4d8dc59ed3` |
+
+Changing the title or description of an occurrence leaves the hash unchanged. Changing its schedule, venue, or fee requires the merchant to publish an updated booth before taking new orders.
+
+#### Which offers are valid
+
+Clients can find a market's booths with `{"kinds":[30410],"#a":["<market address>"]}`. An offer can take new orders only when all of these hold:
+
+1. The market is `open`, and its current roster includes the booth's author.
+2. The occurrence is the market's schedule, or is listed in the market's current calendar. It is signed by the organizer, has not ended, and is not cancelled.
+3. The booth is `accepted`, and its `terms_hash` matches the current market and occurrence.
+4. The booth's `collection` tag meets the rules above. For pickup, its `handoff` matches the roster.
+5. The product listing is current, and the item row is valid and not sold out.
+
+#### Orders
+
+Use the existing [private order and payment messages](#4-order-communication-flow-and-payment-processing). An event order covers one merchant, one market, and one occurrence. The order creation message (kind `16`, `type` `1`) adds one of each:
+
+```text
+["event", "<market address>", "<occurrence address>", "<booth event ID>"]
+["fulfillment", "<pickup|shipping|digital>"]
+```
+
+The booth event ID identifies the prices and terms the buyer saw. Because every stock update replaces the booth, the buyer and merchant SHOULD each keep that signed revision until the order is complete. A newer revision that changes only quantities or other products does not invalidate the order. Any change to the buyer's price, payment recipient, or delivery or pickup terms needs the buyer's agreement before payment.
+
+For `pickup`, the order repeats the booth's `handoff` tag. For `shipping`, it selects a [shipping option](#shipping-option-kind-30406) authorized by the product. For `digital`, the listing's delivery terms apply.
+
+The published quantity is an advertisement, not a reservation. The merchant decides whether stock remains when it accepts an order, then publishes the booth with the new quantity and a later `created_at`.
+
+For `custodial` collection, the merchant's payment request (kind `16`, `type` `2`) includes `["collector", "<organizer pubkey>", "<fee_sats>"]`, where the fee is a nonnegative whole number of satoshis. The collector MUST be the market's author. Paying the authorized recipient completes the buyer's payment. A payout failure is between the organizer and the merchant.
+
+#### Example of a mug sold on a livestream
+
+Clay Studio sells a stoneware mug for **USD 30** and has **70** in its shop. For River Live, episode 12, it offers **20** at **USD 24**.
+
+```json
+{
+  "kind": 30410,
+  "created_at": 1795000200,
+  "content": "Live studio sale.",
+  "tags": [
+    ["d", "369cb019eaf63480c4877c546f06cc2cfdf43e2155c9cb3a8b31dcb33996a0dc"],
+    ["market", "30409:c0ea10b7bea9c7fc5ff68a892292787c14aef1bf8283a001fd8e53efe81835f3:river-live"],
+    ["a", "30409:c0ea10b7bea9c7fc5ff68a892292787c14aef1bf8283a001fd8e53efe81835f3:river-live"],
+    ["occurrence", "31923:c0ea10b7bea9c7fc5ff68a892292787c14aef1bf8283a001fd8e53efe81835f3:river-live-episode-12", "4b3be3ce901bc7a26b1026297785397710600cc17c5df82acc62ed2a23ee794d"],
+    ["a", "31923:c0ea10b7bea9c7fc5ff68a892292787c14aef1bf8283a001fd8e53efe81835f3:river-live-episode-12"],
+    ["terms_hash", "6b6dc02f2ba80cde1db0e594b4845dc61d62144436b1d0daa0c2e842bc5d1b36"],
+    ["status", "accepted"],
+    ["item", "30402:994b10ee927d6d9237ee6f5480c62f4a461deb2ca44fcd9aa4bc4c53dfc9c8ba:stoneware-mug", "20", "24.00", "USD"]
+  ],
+  "pubkey": "994b10ee927d6d9237ee6f5480c62f4a461deb2ca44fcd9aa4bc4c53dfc9c8ba",
+  "id": "505d3729eb4a75c7b0132beba09ba8803ec2475da3e93c7e9569728a79679816",
+  "sig": "b6a0d9aac27c7a88d2334eaf632d24ae966b100333ec09e45b65730bf02de0bec9ff1562327bc27caf84087a87dde61ef1c0614a9dbc2db249eb20cdd6699f21"
+}
+```
+
+A viewer orders one mug with a USD 5 shipping option. The quote is **USD 24 + USD 5 = USD 29** before tax. After the sale, the merchant republishes the booth with a quantity of `"19"`. The listing still shows USD 30 and a stock of 70.
+
+If the item row ended after `"20"`, the unit price would be the listing's USD 30 and the quote would be **USD 35**.
+
 ### Drafts
 Products and collections can be saved as private drafts while being prepared for publication. This allows merchants to work on listings before making them publicly visible. Implementation MUST follow [NIP-37](https://github.com/nostr-protocol/nips/blob/master/37.md) for draft management.
 
