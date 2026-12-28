@@ -209,6 +209,41 @@ Products are the core element in a marketplace. Each product listing MUST contai
    - The parent or "root" product should use `variable` as value for `type`
    - The variations of the parent product should use `variation` as value for `type`. 
    - Variations MUST include an `a` tag pointing to the `variable` parent product.
+   - A parent is not sold. The `item` of an order MUST name a variation, never the parent. A parent MUST NOT carry `stock`. A variation that tracks stock carries its own.
+   - A parent's `price` is the lowest price among its variations, in the same currency. A client shows it as a starting price, such as "from $5".
+   - A variation carries one `spec` tag that names what varies and its value, such as `["spec", "Size", "Small"]`. Its `title` is a complete name, such as "Lemonade — Small", so a client that ignores `spec` still shows the right thing.
+
+   A lemonade in two sizes is three listings. The parent:
+
+   ```json
+   {
+     "kind": 30402,
+     "tags": [
+       ["d", "lemonade"],
+       ["title", "Lemonade"],
+       ["type", "variable", "physical"],
+       ["price", "5", "USD"]
+     ],
+     "content": "Choice of blackberry, strawberry, or blood orange."
+   }
+   ```
+
+   The small size. The large size is the same with `["price", "6", "USD"]` and `["spec", "Size", "Large"]`.
+
+   ```json
+   {
+     "kind": 30402,
+     "tags": [
+       ["d", "lemonade-small"],
+       ["title", "Lemonade — Small"],
+       ["type", "variation", "physical"],
+       ["price", "5", "USD"],
+       ["spec", "Size", "Small"],
+       ["a", "30402:<pubkey>:lemonade"]
+     ],
+     "content": "Choice of blackberry, strawberry, or blood orange."
+   }
+   ```
  
 2. Shipping Rules:
    - Shipping options can be defined directly by pointing to a shipping event, or inherited from collections
