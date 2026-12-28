@@ -733,6 +733,227 @@ Sent by buyer to confirm payment completion. The receipt can include proof of pa
    - Include timestamps for all updates
    - Provide clear user messages
 
+### (Bookings) Define time-based purchases on kind 1331
+
+`draft` · `optional`
+
+Kind `1331` (proposed) is a private message for booking time with a business: a table at 7 pm, a seat at a scheduled event, a room for three nights, an hour-long service. The customer asks and the business answers. A booking is often free and may have no listing, so it is separate from an [order](#4-order-communication-flow-and-payment-processing).
+
+Every booking message is an unsigned event (rumor) that the sender seals and gift-wraps using [NIP-17](https://github.com/nostr-protocol/nips/blob/master/17.md) and [NIP-59](https://github.com/nostr-protocol/nips/blob/master/59.md). Only the customer and the business know that a booking exists.
+
+#### Example of three seats at a book reading
+
+A bookshop publishes a [NIP-52](https://github.com/nostr-protocol/nips/blob/master/52.md) event for a reading on September 27, 2026 at 10:00 in Los Angeles. It has 25 places and 7 are still open.
+
+```json
+{
+  "id": "e92845c69b7367436403430bf8507e2fb9d0a56a21d4a35d10a26b5bb70b0d5b",
+  "pubkey": "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+  "created_at": 1789900000,
+  "kind": 31923,
+  "tags": [
+    ["d", "book-reading-0927"],
+    ["title", "Kindergarten Book Reading"],
+    ["start", "1790528400"],
+    ["end", "1790532000"],
+    ["start_tzid", "America/Los_Angeles"],
+    ["D", "20723"],
+    ["openmarkets", "bookings", "1"],
+    ["capacity", "25"],
+    ["available", "7"]
+  ],
+  "content": "Story time for ages 4 to 6.",
+  "sig": "fc989dd1fd4c7f92a37b2f1a86cf49623afee8641a6d5e743a61ef056e3c3bdc279d75cf40a09415999a96ec6b94a13f4fa2b155e2e72c781329ef252a558b3a"
+}
+```
+
+Maya asks for three places. Her message has no `conversation` tag, so its ID becomes the booking ID.
+
+```json
+{
+  "id": "2d69d3948b15604308a4657ddae73ca2ebec80a9ecdd8e01700c2ab6b61f01b7",
+  "pubkey": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+  "created_at": 1790000000,
+  "kind": 1331,
+  "tags": [
+    ["p", "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"],
+    ["a", "31923:c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5:book-reading-0927"],
+    ["type", "booking_request"],
+    ["version", "1"]
+  ],
+  "content": "{\"start\":\"2026-09-27T17:00:00Z\",\"tzid\":\"America/Los_Angeles\",\"partySize\":3,\"name\":\"Maya Lopez\",\"phone\":\"+12065550100\",\"note\":\"Two of the three are four-year-olds.\"}"
+}
+```
+
+The bookshop confirms. The reply names the booking in `conversation`.
+
+```json
+{
+  "id": "82558e6624a2448d7d483262bbafde9871884ea9bf31714fb207fdc4c6fc0f3c",
+  "pubkey": "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+  "created_at": 1790000600,
+  "kind": 1331,
+  "tags": [
+    ["p", "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"],
+    ["conversation", "2d69d3948b15604308a4657ddae73ca2ebec80a9ecdd8e01700c2ab6b61f01b7"],
+    ["type", "booking_confirmed"],
+    ["version", "1"]
+  ],
+  "content": "{\"start\":\"2026-09-27T17:00:00Z\",\"tzid\":\"America/Los_Angeles\",\"partySize\":3}"
+}
+```
+
+The bookshop then publishes the event again with `["available", "4"]`.
+
+#### Message format
+
+```text
+["p", "<recipient pubkey>"]
+["conversation", "<booking ID>"]
+["a", "<address of what is booked>"]
+["type", "<message type>"]
+["version", "1"]
+```
+
+- `p`, `type`, and `version` are required and appear once.
+- `conversation` is required on every message except `booking_request` and `availability_request`, which MUST NOT carry it. It holds the ID of the rumor that opened the exchange.
+- `a` is optional and appears only on `booking_request` and `availability_request`. It names a calendar event or a listing. Without it, the booking is for the business's default resource, such as a restaurant table.
+- `content` is a JSON object, serialized as a string, with the fields below for the message type.
+
+Readers ignore content fields they do not know and extra values on a tag, such as a relay hint after the public key in `p`. Writers send neither. A reader accepts a rumor that arrives with a `sig`.
+
+A recipient MUST check that the seal's signer is the rumor's `pubkey` before acting on a message. It ignores a message with an unknown `type` or `version`, a repeated tag from the list above, or invalid `content`.
+
+Messages of one booking are ordered by the rumor's `created_at`. A reader MUST NOT apply a message older than the last one it applied to that booking.
+
+Senders publish the gift wrap to the relays in the recipient's kind `10050`. A sender SHOULD also gift-wrap a copy to itself.
+
+#### Booking fields
+
+The fields of `content` are strings unless stated otherwise.
+
+- `start`: When the booking starts.
+- `end`: When it ends, exclusive, in the same form as `start`.
+- `tzid`: IANA time zone of what is booked. Timed bookings only.
+- `earliestStart`, `latestStart`: The window of start times the customer would accept. Timed bookings only.
+- `partySize`: Number of people, an integer of `1` or more. Defaults to `1`.
+- `quantity`: Number of units of a listing, such as two rooms, an integer of `1` or more. Defaults to `1`.
+- `name`: Who the booking is for. At most 200 characters.
+- `phone`, `email`: How to reach that person. The phone number SHOULD be in E.164 form.
+- `amount`: Total price, set by the business. An object with exactly three fields:
+  - `value`: A decimal string of digits with no sign, such as `"45.00"`.
+  - `denomination`: A non-empty string.
+  - `decimals`: An integer of `0` or more.
+- `deposit`: The part of `amount` due before confirmation, in the same form. It MUST NOT exceed `amount`.
+- `balanceDue`: When the rest is paid: `at_venue`, or an ISO 8601 date-time by which the business will ask for it. Required with `deposit`.
+- `reason`: One of `full`, `unavailable`, `not_bookable`, `invalid_terms`, `payment_not_received`, `business_cancelled`, `customer_cancelled`, or `other`. Readers treat an unknown value as `other`.
+- `note`: Free text.
+- `options`: An array of the choices in an `availability_response`.
+- `replyRelays`: Where to send an `availability_response` when the requester has no kind `10050`. An array of one or more relay URLs starting with `ws://` or `wss://`.
+
+A booking is **timed** or **all-day**. The `booking_request` decides which, and later messages use the same form.
+
+- **Timed:** `start`, `end`, `earliestStart`, and `latestStart` are ISO 8601 UTC date-times that end in `Z`, such as `2026-09-27T17:00:00Z`. Fractional seconds are allowed and other offsets are not. `tzid` is required.
+- **All-day:** `start` and `end` are ISO 8601 dates, such as `2027-03-10`, in the time zone of what is booked. `tzid`, `earliestStart`, and `latestStart` are omitted. Clients MUST NOT write a whole day as a midnight date-time.
+
+Every date and date-time MUST exist in the calendar: `2026-02-30` is invalid. `end` MUST be after `start`. From `2027-03-10` to `2027-03-13` is three nights. An all-day booking without `end` covers the `start` day.
+
+#### Message types
+
+| `type` | Sender | Purpose |
+|---|---|---|
+| `booking_request` | Customer | Ask for a booking. |
+| `booking_confirmed` | Business, or whoever proposed a modification | Confirm the booking on the terms it carries. |
+| `booking_declined` | Business | Refuse a request that was never confirmed. |
+| `booking_cancelled` | Either | Cancel a confirmed booking or withdraw a request. |
+| `booking_modification_request` | Either | Propose new terms for the whole booking. |
+| `booking_modification_accepted` | The other party | Accept the proposed terms. |
+| `booking_modification_declined` | The other party | Reject the proposed terms. |
+| `availability_request` | Customer | Ask what is free. It does not open a booking. |
+| `availability_response` | Business | List what is free. |
+
+Fields in `content` for each type:
+
+- `booking_request`: `start`, `name`, and `phone` or `email` are required. `partySize` is required for a calendar event. `end`, `earliestStart`, `latestStart`, `quantity`, and `note` are optional.
+- `booking_confirmed`: `start` is required. `end`, `partySize`, `quantity`, `amount`, `deposit`, `balanceDue`, and `note` are optional.
+- `booking_declined`, `booking_cancelled`: `reason` and `note` are optional.
+- `booking_modification_request`: As `booking_request`, with `name`, `phone`, and `email` optional. Only the business sets `amount`, `deposit`, and `balanceDue`.
+- `booking_modification_accepted`, `booking_modification_declined`: `start` is required. `end` and `note` are optional.
+- `availability_request`: `start` is required. `end`, `earliestStart`, `latestStart`, `partySize`, `quantity`, and `replyRelays` are optional. It MUST NOT carry `name`, `phone`, or `email`.
+- `availability_response`: `options` is required. `reason` and `note` are optional.
+
+Every timed message that carries `start` also carries `tzid`. These rules also apply:
+
+- The customer never sets `amount`, `deposit`, or `balanceDue`. A `booking_request` that carries one is invalid.
+- `booking_confirmed` states the whole confirmed period. Without `end`, the booking has no end. Without `partySize` or `quantity`, those are as requested. Its terms MUST be the requested ones or fall inside the customer's `earliestStart` to `latestStart` window.
+- The business answers a well-formed request whose terms it cannot honor with `booking_declined` and `reason` `invalid_terms`. That covers an `end` that is not after `start`, a `latestStart` before `earliestStart`, an unknown `tzid`, and a malformed `phone` or `email`, including one with a `tel:` or `mailto:` prefix.
+- A confirmed booking ends with `booking_cancelled`, never `booking_declined`.
+- A modification cannot change what is booked. After the other party accepts or declines, whoever proposed the change closes it with `booking_confirmed` (the new terms, or the old ones to keep the booking) or `booking_cancelled`. Until then the confirmed terms stand.
+
+#### Availability
+
+A customer can ask what is free before committing: "a table for four around 7 pm" is answered with 6:45 and 7:30. A client MAY send the same `availability_request` to several businesses and compare the answers.
+
+- Each entry in `options` carries `start`, `tzid` when timed, and optionally `end`, `quantity`, and `amount`. The option closest to the requested `start` comes first. An empty array means nothing is free.
+- An answer reserves nothing. To book an option, the customer sends a `booking_request` with that option's terms, and the business MAY still decline it.
+- A `booking_request` is a commitment. Clients MUST NOT send one to several businesses to find out what is free.
+- Answering is optional. No answer means unknown, not unavailable.
+- A client MAY sign an `availability_request` with a one-off key. It then lists `replyRelays`, and the business replies to that key on those relays. The `booking_request` that follows is signed with the customer's own key.
+
+#### What can be booked
+
+| What | `a` tag | A booking uses up |
+|---|---|---|
+| A place at a scheduled event | `31923:<business>:<d>` (timed) or `31922:<business>:<d>` (all-day) | `partySize` places |
+| A listed resource, such as a room or a massage | `30402:<business>:<d>` | `quantity` units |
+| The business's default resource, such as a table | none | `partySize` |
+
+The business declines, with `reason` `not_bookable`, a request for something it did not publish or has not marked as bookable.
+
+A calendar event or a [product listing](#product-listing-kind-30402) is bookable when it carries the first tag below. The other tags are optional.
+
+```text
+["openmarkets", "bookings", "1"]
+["capacity", "<places>"]
+["available", "<places still open>"]
+["tzid", "<IANA time zone>"]
+```
+
+- `openmarkets` marks the event or listing as bookable with version `1` of these messages. It appears at most once. Requests go to its author. A client that does not know the version treats it as not bookable.
+- `capacity` is a positive whole number of people, for calendar events only. Without it, attendance is unlimited. It MUST NOT appear without the `openmarkets` tag.
+- `available` is a whole number from `0` to `capacity` and appears only with `capacity`. It is the business's last published count and is only a hint. The reply to a `booking_request` decides.
+- `tzid` gives the time zone of a listing or an all-day event. A kind `31923` event uses its `start_tzid`.
+
+For a bookable calendar event:
+
+- The request's `start` MUST be the event's start, or its date for a kind `31922` event.
+- With `capacity`, the business MUST decline, with `reason` `full`, a request that would take confirmed places above it. It MUST NOT lower `capacity` below the places already confirmed.
+- A kind `31925` RSVP does not book a place and does not count toward `capacity`. Clients MUST NOT offer it as the way to book.
+- A business that cancels the event sends `booking_cancelled` with `reason` `business_cancelled` to every confirmed booking.
+- In a recurring event, each date is its own calendar event with its own tags. A booking names one date.
+
+For a bookable listing, a `price` with a frequency, such as per night, is the rate from which the business works out `amount`.
+
+A business that takes bookings for its default resource adds `["accepts_bookings", "true"]` to its kind `0` event. It MAY add `["tzid", "<IANA time zone>"]` there, which also applies to anything it publishes without a time zone. Clients SHOULD NOT offer a booking with no `a` tag to a business without `accepts_bookings`.
+
+#### Paying for a booking
+
+A booking that is free or paid at the venue needs no payment messages. When the business wants a deposit or the full price first, payment comes before confirmation:
+
+1. The customer sends `booking_request`.
+2. The business sends `booking_modification_request` with the same terms and the `amount`, plus `deposit` and `balanceDue` when only part is due now.
+3. The customer sends `booking_modification_accepted`, or `booking_modification_declined`, which ends the request.
+4. The business sends an order [payment request](#2-payment-request) for the `deposit`, or for the `amount` when there is no deposit. Its `order` tag holds the booking ID.
+5. The customer pays and sends the payment proof.
+6. The business checks the payment and sends `booking_confirmed`.
+
+The business MAY skip steps 2 and 3 when the request repeats a priced option from its own `availability_response`.
+
+- Clients MUST NOT show a booking as confirmed before `booking_confirmed` arrives.
+- If the payment request expires unpaid, the business sends `booking_declined` with `reason` `payment_not_received`.
+- A business that has been paid and cannot confirm MUST refund the payment and send `booking_declined`.
+- A no-show loses a deposit only if the business said so before payment.
+
 <br>
 
 ## 5. Product Reviews (Kind: 31555)
